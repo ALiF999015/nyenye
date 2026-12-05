@@ -1,0 +1,300 @@
+-- Auto Instant Get Animal + GUI glass
+-- Urutan remote: dari user (Start -> MeterStarted -> Resolve -> Complete).
+-- Field hasil Resolve (DisplayName, Rarity, IsNew, Ok) dibaca dari screenshot console user.
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+
+local lp = Players.LocalPlayer
+local Remotes = RS:WaitForChild("Remotes")
+
+local R = {
+    Start = Remotes:WaitForChild("Throw_Start"),
+    Meter = Remotes:WaitForChild("Throw_MeterStarted"),
+    Resolve = Remotes:WaitForChild("Throw_Resolve"),
+    Complete = Remotes:WaitForChild("Throw_Complete"),
+    Cancel = Remotes:FindFirstChild("Throw_Cancel"),
+}
+
+local CFG = {
+    MeterRatio = 1,     -- 0..1 valid di client; rasio 5 juga diterima server (tes user)
+    MeterWait = 0.4,    -- client game menahan tap >= 0.35s setelah MeterStarted
+    CompleteWait = 0.1,
+    LoopDelay = 0.25,
+    FailDelay = 1.5,
+    MaxFails = 10,
+}
+
+local env = (getgenv and getgenv()) or _G
+if env.__GlassAutoAnimal then pcall(env.__GlassAutoAnimal.Stop) end
+
+----------------------------------------------------------------
+-- Logika
+----------------------------------------------------------------
+local enabled, runId, fails, count = false, 0, 0, 0
+local ui = {}
+
+local function setStatus(text, color)
+    if ui.Status then
+        ui.Status.Text = text
+        ui.Status.TextColor3 = color or Color3.fromRGB(235, 240, 255)
+    end
+end
+
+local function cancel()
+    if R.Cancel and R.Cancel:IsA("RemoteFunction") then
+        pcall(R.Cancel.InvokeServer, R.Cancel)
+    end
+end
+
+local function once()
+    local ok, start = pcall(R.Start.InvokeServer, R.Start)
+    if not ok or type(start) ~= "table" or not start.Ok then
+        return false, "Start: " .. tostring(ok and (type(start) == "table" and start.Reason) or start)
+    end
+    R.Meter:FireServer()
+    task.wait(CFG.MeterWait)
+    local ok2, res = pcall(R.Resolve.InvokeServer, R.Resolve, CFG.MeterRatio)
+    if not ok2 or type(res) ~= "table" or not res.Ok then
+        cancel()
+        return false, "Resolve: " .. tostring(ok2 and (type(res) == "table" and res.Reason) or res)
+    end
+    task.wait(CFG.CompleteWait)
+    local ok3, comp = pcall(R.Complete.InvokeServer, R.Complete)
+    if not ok3 or (type(comp) == "table" and comp.Ok == false) then
+        return false, "Complete: " .. tostring(ok3 and (type(comp) == "table" and comp.Reason) or comp)
+    end
+    return true, res
+end
+
+local function refreshUi()
+    if ui.Count then ui.Count.Text = tostring(count) end
+end
+
+local function setEnabled(v)
+    if enabled == v then return end
+    enabled = v
+    runId += 1
+    fails = 0
+    if ui.SetSwitch then ui.SetSwitch(v) end
+    if not v then
+        setStatus("Idle")
+        return
+    end
+    local id = runId
+    setStatus("Berjalan...", Color3.fromRGB(150, 255, 190))
+    task.spawn(function()
+        while enabled and id == runId do
+            local ok, info = once()
+            if ok then
+                fails, count = 0, count + 1
+                local name = tostring(info.DisplayName or info.ModelName or "?")
+                local rarity = tostring(info.Rarity or "?")
+                if ui.Last then
+                    ui.Last.Text = name .. " (" .. rarity .. ")" .. (info.IsNew and "  NEW" or "")
+                end
+                refreshUi()
+                task.wait(CFG.LoopDelay)
+            else
+                fails += 1
+                setStatus("Gagal " .. fails .. ": " .. tostring(info), Color3.fromRGB(255, 150, 150))
+                warn("[GlassAutoAnimal] " .. tostring(info))
+                if fails >= CFG.MaxFails then
+                    setStatus("Berhenti: gagal beruntun", Color3.fromRGB(255, 120, 120))
+                    enabled = false
+                    if ui.SetSwitch then ui.SetSwitch(false) end
+                    return
+                end
+                task.wait(CFG.FailDelay)
+            end
+        end
+    end)
+end
+
+----------------------------------------------------------------
+-- GUI glass
+----------------------------------------------------------------
+local gui = Instance.new("ScreenGui")
+gui.Name = "GlassAutoAnimal"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 300
+gui.IgnoreGuiInset = true
+gui.Parent = (gethui and gethui()) or lp:WaitForChild("PlayerGui")
+
+local function glass(inst, transparency, radius)
+    inst.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    inst.BackgroundTransparency = transparency
+    inst.BorderSizePixel = 0
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, radius)
+    c.Parent = inst
+    local s = Instance.new("UIStroke")
+    s.Color = Color3.fromRGB(255, 255, 255)
+    s.Transparency = 0.55
+    s.Thickness = 1.2
+    s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    s.Parent = inst
+    return inst
+end
+
+local function label(parent, text, size, pos, textSize, bold, align)
+    local l = Instance.new("TextLabel")
+    l.BackgroundTransparency = 1
+    l.Text = text
+    l.Size = size
+    l.Position = pos
+    l.TextSize = textSize
+    l.Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham
+    l.TextColor3 = Color3.fromRGB(235, 240, 255)
+    l.TextXAlignment = align or Enum.TextXAlignment.Left
+    l.TextTruncate = Enum.TextTruncate.AtEnd
+    l.Parent = parent
+    return l
+end
+
+local main = Instance.new("Frame")
+main.Name = "Main"
+main.Size = UDim2.fromOffset(270, 196)
+main.Position = UDim2.new(0, 16, 0.3, 0)
+glass(main, 0.72, 18)
+main.Parent = gui
+
+local grad = Instance.new("UIGradient")
+grad.Rotation = 135
+grad.Color = ColorSequence.new(Color3.fromRGB(190, 215, 255), Color3.fromRGB(215, 190, 255))
+grad.Transparency = NumberSequence.new({
+    NumberSequenceKeypoint.new(0, 0.1),
+    NumberSequenceKeypoint.new(1, 0.45),
+})
+grad.Parent = main
+
+-- Title bar (area drag)
+local title = Instance.new("Frame")
+title.Name = "Title"
+title.Size = UDim2.new(1, 0, 0, 38)
+title.BackgroundTransparency = 1
+title.Parent = main
+
+label(title, "Auto Animal", UDim2.new(1, -90, 1, 0), UDim2.fromOffset(16, 0), 16, true)
+
+local function smallButton(text, xOffset)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.fromOffset(26, 26)
+    b.AnchorPoint = Vector2.new(1, 0.5)
+    b.Position = UDim2.new(1, xOffset, 0.5, 0)
+    b.Text = text
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 16
+    b.TextColor3 = Color3.fromRGB(255, 255, 255)
+    b.AutoButtonColor = false
+    glass(b, 0.8, 13)
+    b.Parent = title
+    return b
+end
+
+local minBtn = smallButton("-", -44)
+local closeBtn = smallButton("x", -12)
+
+-- Body
+local body = Instance.new("Frame")
+body.Name = "Body"
+body.BackgroundTransparency = 1
+body.Position = UDim2.fromOffset(0, 40)
+body.Size = UDim2.new(1, 0, 1, -40)
+body.Parent = main
+
+-- Baris toggle
+local row = Instance.new("Frame")
+row.Size = UDim2.new(1, -28, 0, 44)
+row.Position = UDim2.fromOffset(14, 4)
+glass(row, 0.82, 12)
+row.Parent = body
+
+label(row, "Instant Get Animal", UDim2.new(1, -80, 1, 0), UDim2.fromOffset(12, 0), 14, true)
+
+local switch = Instance.new("TextButton")
+switch.Text = ""
+switch.AutoButtonColor = false
+switch.AnchorPoint = Vector2.new(1, 0.5)
+switch.Position = UDim2.new(1, -10, 0.5, 0)
+switch.Size = UDim2.fromOffset(50, 26)
+glass(switch, 0.6, 13)
+switch.BackgroundColor3 = Color3.fromRGB(200, 90, 100)
+switch.Parent = row
+
+local knob = Instance.new("Frame")
+knob.AnchorPoint = Vector2.new(0, 0.5)
+knob.Position = UDim2.new(0, 3, 0.5, 0)
+knob.Size = UDim2.fromOffset(20, 20)
+knob.BackgroundColor3 = Color3.new(1, 1, 1)
+knob.BorderSizePixel = 0
+Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+knob.Parent = switch
+
+local tweenInfo = TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+ui.SetSwitch = function(on)
+    TweenService:Create(knob, tweenInfo, {
+        Position = on and UDim2.new(1, -23, 0.5, 0) or UDim2.new(0, 3, 0.5, 0),
+    }):Play()
+    TweenService:Create(switch, tweenInfo, {
+        BackgroundColor3 = on and Color3.fromRGB(80, 200, 130) or Color3.fromRGB(200, 90, 100),
+    }):Play()
+end
+
+switch.Activated:Connect(function() setEnabled(not enabled) end)
+
+-- Statistik
+local stats = Instance.new("Frame")
+stats.Size = UDim2.new(1, -28, 0, 84)
+stats.Position = UDim2.fromOffset(14, 56)
+glass(stats, 0.86, 12)
+stats.Parent = body
+
+label(stats, "Didapat", UDim2.fromOffset(70, 22), UDim2.fromOffset(12, 6), 12, false)
+ui.Count = label(stats, "0", UDim2.new(1, -90, 0, 22), UDim2.fromOffset(80, 6), 13, true)
+
+label(stats, "Terakhir", UDim2.fromOffset(70, 22), UDim2.fromOffset(12, 32), 12, false)
+ui.Last = label(stats, "-", UDim2.new(1, -90, 0, 22), UDim2.fromOffset(80, 32), 13, true)
+
+label(stats, "Status", UDim2.fromOffset(70, 22), UDim2.fromOffset(12, 58), 12, false)
+ui.Status = label(stats, "Idle", UDim2.new(1, -90, 0, 22), UDim2.fromOffset(80, 58), 12, true)
+
+-- Minimize
+local minimized = false
+minBtn.Activated:Connect(function()
+    minimized = not minimized
+    body.Visible = not minimized
+    main.Size = minimized and UDim2.fromOffset(270, 38) or UDim2.fromOffset(270, 196)
+    minBtn.Text = minimized and "+" or "-"
+end)
+
+-- Drag (mouse dan touch)
+local dragging, dragStart, startPos = false, nil, nil
+title.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+        dragging, dragStart, startPos = true, input.Position, main.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then dragging = false end
+        end)
+    end
+end)
+local dragConn = UIS.InputChanged:Connect(function(input)
+    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch) then
+        local d = input.Position - dragStart
+        main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X,
+            startPos.Y.Scale, startPos.Y.Offset + d.Y)
+    end
+end)
+
+-- Satu jalur cleanup untuk tombol close dan eksekusi ulang
+local function Stop()
+    setEnabled(false)
+    dragConn:Disconnect()
+    gui:Destroy()
+    env.__GlassAutoAnimal = nil
+end
+closeBtn.Activated:Connect(Stop)
+env.__GlassAutoAnimal = { Stop = Stop }
